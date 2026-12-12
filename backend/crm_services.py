@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from lead_scoring import calculate_qualification
 from models import (
     Campaign, Country, DataSource, DoNotContact, EmailVerification, Lead,
     LeadAssignment, LeadContact, LeadNiche, LeadScore, LeadSource, LeadStatusHistory,
@@ -78,11 +79,22 @@ def _ensure_lead_niche(db: Session, lead: Lead, niche_id: int) -> None:
 
 
 def _add_source(
-    db: Session, lead: Lead, source_url: str | None, data_source_id: int | None
+    db: Session,
+    lead: Lead,
+    source_url: str | None,
+    data_source_id: int | None,
+    source_record_id: str | None = None,
 ) -> None:
     normalized = normalize_url(source_url)
     if not source_url or not normalized:
         return
+    if source_record_id and data_source_id is not None:
+        existing_record = db.scalar(select(LeadSource).where(
+            LeadSource.data_source_id == data_source_id,
+            LeadSource.source_record_id == source_record_id,
+        ))
+        if existing_record is not None:
+            return
     existing = db.scalar(select(LeadSource).where(
         LeadSource.lead_id == lead.id,
         LeadSource.normalized_url == normalized,
@@ -93,6 +105,7 @@ def _add_source(
             data_source_id=data_source_id,
             source_url=source_url.strip(),
             normalized_url=normalized,
+            source_record_id=source_record_id,
             is_original=(lead.original_source_url == source_url.strip()),
             discovered_at=_now(),
         ))
@@ -164,6 +177,28 @@ def _find_duplicate(
     return None
 
 
+def find_existing_lead(
+    db: Session,
+    *,
+    organization_id: int,
+    business_name: str,
+    country_id: int,
+    region_id: int | None = None,
+    city_id: int | None = None,
+    website: str | None = None,
+    phone: str | None = None,
+    email: str | None = None,
+) -> Lead | None:
+    """Return a lead matching the CRM's normal duplicate rules without writing."""
+    key = make_dedupe_key(
+        business_name, country_id, region_id, city_id, website, phone, email
+    )
+    return _find_duplicate(
+        db, organization_id, business_name, country_id, region_id, city_id,
+        key, website, phone, email,
+    )
+
+
 def discover_or_merge_lead(
     db: Session,
     *,
@@ -175,11 +210,14 @@ def discover_or_merge_lead(
     city_id: int | None = None,
     business_category: str | None = None,
     address: str | None = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
     website: str | None = None,
     public_phone: str | None = None,
     public_email: str | None = None,
     source_url: str | None = None,
     source_name: str | None = None,
+    source_record_id: str | None = None,
     data_source_id: int | None = None,
     score: float | None = None,
     notes: str | None = None,
@@ -195,6 +233,10 @@ def discover_or_merge_lead(
     _ensure_niche(db, organization_id, niche_id)
     if not business_name.strip():
         raise ValueError("Business name is required.")
+    if latitude is not None and not -90 <= latitude <= 90:
+        raise ValueError("Latitude must be between -90 and 90.")
+    if longitude is not None and not -180 <= longitude <= 180:
+        raise ValueError("Longitude must be between -180 and 180.")
 
     norm_name = normalize_business_name(business_name)
     key = make_dedupe_key(
@@ -205,6 +247,7 @@ def discover_or_merge_lead(
         key, website, public_phone, public_email,
     )
     is_new = lead is None
+    lead_enriched = is_new
     now = _now()
 
     if is_new:
@@ -225,6 +268,8 @@ def discover_or_merge_lead(
             dedupe_key=key,
             business_category=business_category,
             address=address,
+            latitude=latitude,
+            longitude=longitude,
             website=website,
             public_phone=public_phone,
             public_email=public_email,
@@ -238,14 +283,25 @@ def discover_or_merge_lead(
         lead.dedupe_key = key
         if not lead.business_category and business_category:
             lead.business_category = business_category
+            lead_enriched = True
         if not lead.address and address:
             lead.address = address
+            lead_enriched = True
+        if lead.latitude is None and latitude is not None:
+            lead.latitude = latitude
+            lead_enriched = True
+        if lead.longitude is None and longitude is not None:
+            lead.longitude = longitude
+            lead_enriched = True
         if not lead.website and website:
             lead.website = website
+            lead_enriched = True
         if not lead.public_phone and public_phone:
             lead.public_phone = public_phone
+            lead_enriched = True
         if not lead.public_email and public_email:
             lead.public_email = public_email
+            lead_enriched = True
         if not lead.notes and notes:
             lead.notes = notes
         if lead.data_source_id is None and data_source_id is not None:
@@ -256,9 +312,10 @@ def discover_or_merge_lead(
             lead.region_id = region_id
         if lead.city_id is None and city_id is not None:
             lead.city_id = city_id
+            lead_enriched = True
 
     _ensure_lead_niche(db, lead, niche_id)
-    _add_source(db, lead, source_url, data_source_id)
+    _add_source(db, lead, source_url, data_source_id, source_record_id)
 
     contact_inputs = list(contacts or [])
     if public_email:
@@ -288,6 +345,8 @@ def discover_or_merge_lead(
                 is_primary=bool(item.get("is_primary", False)),
                 is_public=bool(item.get("is_public", True)),
             ))
+            if kind in {"email", "phone", "telephone", "mobile", "business_phone"} and bool(item.get("is_public", True)):
+                lead_enriched = True
 
     if score is not None and (is_new or lead.qualification_score != score):
         lead.qualification_score = score
@@ -298,6 +357,25 @@ def discover_or_merge_lead(
             factors={},
             notes="Captured during lead discovery or enrichment.",
         ))
+    elif lead_enriched:
+        db.flush()
+        latest_score_type = db.scalar(
+            select(LeadScore.score_type)
+            .where(LeadScore.lead_id == lead.id)
+            .order_by(LeadScore.created_at.desc(), LeadScore.id.desc())
+            .limit(1)
+        )
+        if latest_score_type != "manual_adjustment":
+            niche = db.get(Niche, lead.niche_id)
+            result = calculate_qualification(lead, niche)
+            lead.qualification_score = result["score"]
+            db.add(LeadScore(
+                lead_id=lead.id,
+                score=result["score"],
+                score_type="calculated",
+                factors=result,
+                notes="Automatically calculated from recorded positive signals during discovery or enrichment.",
+            ))
 
     db.flush()
     return lead
@@ -415,6 +493,12 @@ def record_email_validation(
     status: str,
     validation_method: str = "manual",
     result_details: str | None = None,
+    syntax_status: str = "not_checked",
+    domain_status: str = "not_checked",
+    mx_status: str = "not_checked",
+    risk_status: str = "not_checked",
+    mailbox_status: str = "not_checked",
+    dns_records: dict[str, Any] | None = None,
 ) -> EmailVerification:
     contact = db.get(LeadContact, lead_contact_id)
     if contact is None or contact.contact_type.casefold() != "email":
@@ -423,13 +507,36 @@ def record_email_validation(
     if normalized_status not in {"valid", "invalid", "risky", "unknown", "unverified"}:
         raise ValueError("Unsupported email validation status.")
     method = validation_method.strip().casefold()
-    if method not in {"manual", "syntax", "imported"}:
-        raise ValueError("Validation method must be manual, syntax, or imported.")
+    if method not in {"manual", "syntax", "imported", "local_dns"}:
+        raise ValueError("Validation method must be manual, syntax, imported, or local_dns.")
+    allowed_stages = {
+        "syntax_status": {"valid_syntax", "invalid_syntax", "not_checked"},
+        "domain_status": {"domain_valid", "domain_invalid", "unknown", "not_checked"},
+        "mx_status": {"mx_present", "mx_missing", "unknown", "not_checked"},
+        "risk_status": {"risky", "not_risky", "unknown", "not_checked"},
+        "mailbox_status": {"unknown", "not_checked"},
+    }
+    supplied_stages = {
+        "syntax_status": syntax_status,
+        "domain_status": domain_status,
+        "mx_status": mx_status,
+        "risk_status": risk_status,
+        "mailbox_status": mailbox_status,
+    }
+    for field, allowed in allowed_stages.items():
+        if supplied_stages[field] not in allowed:
+            raise ValueError(f"Unsupported {field.replace('_', ' ')} value.")
     result = EmailVerification(
         lead_contact_id=lead_contact_id,
         status=normalized_status,
         validation_method=method,
         result_details=result_details,
+        syntax_status=syntax_status,
+        domain_status=domain_status,
+        mx_status=mx_status,
+        risk_status=risk_status,
+        mailbox_status=mailbox_status,
+        dns_records=dns_records or {},
         verified_at=_now(),
     )
     db.add(result)

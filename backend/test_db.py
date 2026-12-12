@@ -137,7 +137,7 @@ class PhaseTwoDatabaseTests(unittest.TestCase):
             self.assertEqual(db.scalar(select(func.count()).select_from(LeadContact)), 3)
             self.assertEqual(db.scalar(select(func.count()).select_from(LeadScore)), 2)
             self.assertEqual({item.id for item in merged.niches}, {niche_a.id, niche_b.id})
-            self.assertEqual(db.scalar(select(func.count()).select_from(OrganizationNiche)), 2)
+            self.assertEqual(db.scalar(select(func.count()).select_from(OrganizationNiche).where(OrganizationNiche.organization_id == org.id)), 2)
             self.assertIsNotNone(merged.discovered_at)
             self.assertIsNotNone(merged.discovered_at.tzinfo)
 
@@ -240,48 +240,85 @@ class PhaseTwoDatabaseTests(unittest.TestCase):
         upgrade(self.url)
         with self.engine.connect() as connection:
             self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
-            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "20261124_0002")
+            self.assertEqual(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "20261206_0011")
 
-    def test_legacy_database_copy_migrates_without_changing_row_counts(self) -> None:
-        legacy_path = BACKEND_DIR / "crm.db"
-        if not legacy_path.exists():
-            self.skipTest("No local legacy crm.db is available; fresh-schema migration tests still run.")
-        copy_path = Path(self.temp_dir.name) / "legacy-copy.sqlite3"
-        source = sqlite3.connect(legacy_path)
-        target = sqlite3.connect(copy_path)
+    def test_sanitized_legacy_fixture_migrates_without_losing_data(self) -> None:
+        fixture_path = BACKEND_DIR / "fixtures" / "phase1_legacy_sanitized.sql"
+        copy_path = Path(self.temp_dir.name) / "sanitized-legacy-copy.sqlite3"
+        migrated = sqlite3.connect(copy_path)
         try:
+            migrated.executescript(fixture_path.read_text(encoding="utf-8"))
             before_tables = [
-                row[0] for row in source.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'alembic_version'"
+                row[0] for row in migrated.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                 )
             ]
             before_counts = {
-                table: source.execute(f"SELECT COUNT(*) FROM [{table}]").fetchone()[0]
+                table: migrated.execute(f"SELECT COUNT(*) FROM [{table}]").fetchone()[0]
                 for table in before_tables
             }
-            source.backup(target)
-        finally:
-            source.close()
-            target.close()
+            before_source_names = {
+                row[0] for row in migrated.execute("SELECT name FROM data_sources")
+            }
+            migrated.close()
 
-        url = URL.create("sqlite", database=str(copy_path))
-        upgrade(url)
-        upgrade(url)
-        migrated = sqlite3.connect(copy_path)
-        try:
-            for table, count in before_counts.items():
+            url = URL.create("sqlite", database=str(copy_path))
+            upgrade(url)
+            upgrade(url)
+            migrated = sqlite3.connect(copy_path)
+            preserved_tables = {
+                "leads", "lead_contacts", "email_verifications", "lead_assignments", "suppression_records",
+            }
+            for table in preserved_tables:
                 self.assertEqual(
                     migrated.execute(f"SELECT COUNT(*) FROM [{table}]").fetchone()[0],
-                    count,
+                    before_counts[table],
                     f"Migration changed row count in {table}",
                 )
+
+            required_sources = {"OpenStreetMap Overpass", "CSV Import"}
+            expected_source_count = before_counts["data_sources"] + len(required_sources - before_source_names)
             self.assertEqual(
-                migrated.execute("SELECT COUNT(*) FROM lead_niches").fetchone()[0],
-                before_counts.get("leads", 0),
+                migrated.execute("SELECT COUNT(*) FROM data_sources").fetchone()[0],
+                expected_source_count,
+            )
+            lead = migrated.execute(
+                "SELECT business_name, address, country_id, region_id, city_id, original_source_url, "
+                "crm_status, qualification_score, public_email, public_phone FROM leads WHERE id=41"
+            ).fetchone()
+            self.assertEqual(lead, (
+                "Sanitized Fixture Cafe", "1 Test Lane", 1, 1, 1,
+                "https://source.example.test/place/41", "contacted", 0.75,
+                "hello@fixture.example.test", "+91-000-000-0000",
+            ))
+            self.assertEqual(
+                migrated.execute("SELECT source_url, is_original FROM lead_sources WHERE lead_id=41").fetchone(),
+                ("https://source.example.test/place/41", 1),
+            )
+            self.assertEqual(
+                migrated.execute("SELECT niche_id, is_primary FROM lead_niches WHERE lead_id=41").fetchone(),
+                (1, 1),
+            )
+            self.assertEqual(
+                migrated.execute("SELECT score FROM lead_scores WHERE lead_id=41").fetchone(),
+                (0.75,),
+            )
+            self.assertEqual(
+                migrated.execute("SELECT lower(status) FROM email_verifications WHERE id=73").fetchone(),
+                ("valid",),
+            )
+            self.assertEqual(
+                migrated.execute("SELECT is_current FROM lead_assignments WHERE id=55").fetchone(),
+                (1,),
             )
             self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(
+                migrated.execute("SELECT version_num FROM alembic_version").fetchone()[0],
+                "20261206_0011",
+            )
         finally:
             migrated.close()
+
 
 
 if __name__ == "__main__":

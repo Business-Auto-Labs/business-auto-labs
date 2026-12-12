@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
-    Boolean, CheckConstraint, Float, ForeignKey, Index, JSON,
+    BigInteger, Boolean, CheckConstraint, Float, ForeignKey, Index, Integer, JSON,
     String, Text, UniqueConstraint, text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -37,6 +37,8 @@ class User(TimestampMixin, Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(50), default="sales_rep", nullable=False)
+    display_name: Mapped[str | None] = mapped_column(String(120))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("1"), nullable=False)
 
     organization: Mapped["Organization | None"] = relationship(back_populates="users")
     team_memberships: Mapped[list["TeamMember"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -87,6 +89,17 @@ class Niche(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
     slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
+    description: Mapped[str | None] = mapped_column(Text)
+    search_keywords: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    alternative_terms: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    business_categories: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    osm_tag_filters: Mapped[list[dict[str, str]]] = mapped_column(
+        JSON, default=list, server_default=text("'[]'"), nullable=False
+    )
+    qualification_criteria: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    scoring_rules: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'"), nullable=False)
+    custom_fields: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     leads: Mapped[list["Lead"]] = relationship(back_populates="niche", foreign_keys="Lead.niche_id")
     lead_links: Mapped[list["LeadNiche"]] = relationship(back_populates="niche", cascade="all, delete-orphan")
@@ -94,6 +107,7 @@ class Niche(TimestampMixin, Base):
     search_configurations: Mapped[list["SearchConfiguration"]] = relationship(back_populates="niche")
     campaign_links: Mapped[list["CampaignNiche"]] = relationship(back_populates="niche", cascade="all, delete-orphan")
 
+    __table_args__ = (Index("ix_niches_active_name", "is_active", "name"),)
 
 class OrganizationNiche(TimestampMixin, Base):
     __tablename__ = "organization_niches"
@@ -115,11 +129,18 @@ class Country(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     code: Mapped[str] = mapped_column(String(3), unique=True, nullable=False, index=True)
+    default_language: Mapped[str] = mapped_column(String(35), default="en", nullable=False)
+    search_configuration: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    overpass_area_id: Mapped[int | None] = mapped_column(BigInteger)
+    overpass_area_ids: Mapped[list[int]] = mapped_column(JSON, default=list, server_default=text("'[]'"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     regions: Mapped[list["Region"]] = relationship(back_populates="country")
     leads: Mapped[list["Lead"]] = relationship(back_populates="country")
 
-    __table_args__ = (CheckConstraint("length(code) BETWEEN 2 AND 3", name="ck_countries_code_length"),)
-
+    __table_args__ = (
+        CheckConstraint("length(code) BETWEEN 2 AND 3", name="ck_countries_code_length"),
+        Index("ix_countries_active_name", "is_active", "name"),
+    )
 
 class Region(TimestampMixin, Base):
     __tablename__ = "regions"
@@ -128,11 +149,14 @@ class Region(TimestampMixin, Base):
     country_id: Mapped[int] = mapped_column(ForeignKey("countries.id", ondelete="RESTRICT"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     region_type: Mapped[str] = mapped_column(String(40), default="state_or_region", nullable=False)
+    overpass_area_id: Mapped[int | None] = mapped_column(BigInteger)
+    overpass_area_ids: Mapped[list[int]] = mapped_column(JSON, default=list, server_default=text("'[]'"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     country: Mapped["Country"] = relationship(back_populates="regions")
     cities: Mapped[list["City"]] = relationship(back_populates="region")
     leads: Mapped[list["Lead"]] = relationship(back_populates="region")
-
+    __table_args__ = (Index("ix_regions_country_active", "country_id", "is_active", "name"),)
 
 class City(TimestampMixin, Base):
     __tablename__ = "cities"
@@ -140,11 +164,16 @@ class City(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     region_id: Mapped[int] = mapped_column(ForeignKey("regions.id", ondelete="RESTRICT"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
+    overpass_area_id: Mapped[int | None] = mapped_column(BigInteger)
+    overpass_area_ids: Mapped[list[int]] = mapped_column(JSON, default=list, server_default=text("'[]'"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     region: Mapped["Region"] = relationship(back_populates="cities")
     leads: Mapped[list["Lead"]] = relationship(back_populates="city")
-    __table_args__ = (Index("ix_cities_region_name", "region_id", "name"),)
-
+    __table_args__ = (
+        Index("ix_cities_region_name", "region_id", "name"),
+        Index("ix_cities_region_active", "region_id", "is_active", "name"),
+    )
 
 class DataSource(TimestampMixin, Base):
     __tablename__ = "data_sources"
@@ -176,7 +205,7 @@ class SearchConfiguration(TimestampMixin, Base):
     organization: Mapped["Organization"] = relationship(back_populates="search_configurations")
     niche: Mapped["Niche | None"] = relationship(back_populates="search_configurations")
     jobs: Mapped[list["ScrapingJob"]] = relationship(back_populates="search_configuration")
-
+    __table_args__ = (Index("ix_search_configs_org_active_name", "organization_id", "is_active", "name"),)
 
 class ScrapingJob(TimestampMixin, Base):
     __tablename__ = "scraping_jobs"
@@ -190,10 +219,43 @@ class ScrapingJob(TimestampMixin, Base):
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     result_summary: Mapped[str | None] = mapped_column(Text)
+    query_text: Mapped[str | None] = mapped_column(Text)
+    query_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    request_snapshot: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    max_results: Mapped[int | None] = mapped_column(Integer)
+    discovered_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    duplicates_skipped: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    records_imported: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    failed_records: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    was_cached: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
 
     data_source: Mapped["DataSource"] = relationship(back_populates="scraping_jobs")
     search_configuration: Mapped["SearchConfiguration | None"] = relationship(back_populates="jobs")
-    __table_args__ = (Index("ix_scraping_jobs_status_created", "status", "created_at"),)
+    __table_args__ = (
+        Index("ix_scraping_jobs_status_created", "status", "created_at"),
+        CheckConstraint("discovered_count >= 0 AND duplicates_skipped >= 0 AND records_imported >= 0 AND failed_records >= 0", name="ck_scraping_job_counts_nonnegative"),
+        CheckConstraint("max_results IS NULL OR max_results BETWEEN 1 AND 200", name="ck_scraping_job_max_results"),
+    )
+
+
+class DiscoveryQueryCache(Base):
+    __tablename__ = "discovery_query_cache"
+
+    query_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    query_text: Mapped[str] = mapped_column(Text, nullable=False)
+    results: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, index=True)
+
+
+class DiscoveryProviderState(Base):
+    __tablename__ = "discovery_provider_state"
+
+    provider_key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    last_request_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class Lead(TimestampMixin, Base):
@@ -208,6 +270,8 @@ class Lead(TimestampMixin, Base):
     region_id: Mapped[int | None] = mapped_column(ForeignKey("regions.id", ondelete="SET NULL"), index=True)
     city_id: Mapped[int | None] = mapped_column(ForeignKey("cities.id", ondelete="SET NULL"), index=True)
     address: Mapped[str | None] = mapped_column(Text)
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
     website: Mapped[str | None] = mapped_column(String(512))
     public_phone: Mapped[str | None] = mapped_column(String(80))
     public_email: Mapped[str | None] = mapped_column(String(320))
@@ -218,6 +282,7 @@ class Lead(TimestampMixin, Base):
     discovered_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     crm_status: Mapped[str] = mapped_column(String(50), default="discovered", server_default="discovered", nullable=False, index=True)
     qualification_score: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
+    qualification_evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'"), nullable=False)
     normalized_name: Mapped[str | None] = mapped_column(String(255))
     dedupe_key: Mapped[str | None] = mapped_column(String(64))
     notes: Mapped[str | None] = mapped_column(Text)
@@ -233,6 +298,9 @@ class Lead(TimestampMixin, Base):
     niche_links: Mapped[list["LeadNiche"]] = relationship(back_populates="lead", cascade="all, delete-orphan")
     niches: Mapped[list["Niche"]] = relationship(secondary="lead_niches", viewonly=True)
     contacts: Mapped[list["LeadContact"]] = relationship(back_populates="lead", cascade="all, delete-orphan")
+    public_emails: Mapped[list["PublicBusinessEmail"]] = relationship(
+        back_populates="lead", cascade="all, delete-orphan"
+    )
     sources: Mapped[list["LeadSource"]] = relationship(back_populates="lead", cascade="all, delete-orphan")
     score_history: Mapped[list["LeadScore"]] = relationship(back_populates="lead", cascade="all, delete-orphan")
     assignments: Mapped[list["LeadAssignment"]] = relationship(back_populates="lead", cascade="all, delete-orphan")
@@ -243,6 +311,8 @@ class Lead(TimestampMixin, Base):
     do_not_contact_records: Mapped[list["DoNotContact"]] = relationship(back_populates="lead")
 
     __table_args__ = (
+        CheckConstraint("latitude IS NULL OR latitude BETWEEN -90 AND 90", name="ck_leads_latitude_range"),
+        CheckConstraint("longitude IS NULL OR longitude BETWEEN -180 AND 180", name="ck_leads_longitude_range"),
         Index("ix_leads_org_status", "organization_id", "crm_status"),
         Index("ix_leads_org_niche_country", "organization_id", "niche_id", "country_id"),
         Index("ix_leads_org_discovered", "organization_id", "discovered_at"),
@@ -294,12 +364,23 @@ class LeadSource(TimestampMixin, Base):
     data_source_id: Mapped[int | None] = mapped_column(ForeignKey("data_sources.id", ondelete="SET NULL"), index=True)
     source_url: Mapped[str] = mapped_column(Text, nullable=False)
     normalized_url: Mapped[str] = mapped_column(String(1024), nullable=False)
+    source_record_id: Mapped[str | None] = mapped_column(String(160))
     is_original: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     discovered_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
 
     lead: Mapped["Lead"] = relationship(back_populates="sources")
     data_source: Mapped["DataSource | None"] = relationship(back_populates="lead_sources")
-    __table_args__ = (UniqueConstraint("lead_id", "normalized_url", name="uq_lead_source_url"),)
+    __table_args__ = (
+        UniqueConstraint("lead_id", "normalized_url", name="uq_lead_source_url"),
+        Index(
+            "uq_lead_source_record",
+            "data_source_id",
+            "source_record_id",
+            unique=True,
+            sqlite_where=text("data_source_id IS NOT NULL AND source_record_id IS NOT NULL"),
+            postgresql_where=text("data_source_id IS NOT NULL AND source_record_id IS NOT NULL"),
+        ),
+    )
 
 
 class EmailVerification(TimestampMixin, Base):
@@ -312,11 +393,140 @@ class EmailVerification(TimestampMixin, Base):
     provider_name: Mapped[str | None] = mapped_column(String(120))
     result_details: Mapped[str | None] = mapped_column(Text)
     smtp_response: Mapped[str | None] = mapped_column(Text)
+    # Independent local checks; mailbox_status intentionally remains unknown because
+    # this application never probes SMTP mailboxes.
+    syntax_status: Mapped[str] = mapped_column(String(24), default="not_checked", server_default="not_checked", nullable=False)
+    domain_status: Mapped[str] = mapped_column(String(24), default="not_checked", server_default="not_checked", nullable=False)
+    mx_status: Mapped[str] = mapped_column(String(24), default="not_checked", server_default="not_checked", nullable=False)
+    risk_status: Mapped[str] = mapped_column(String(24), default="not_checked", server_default="not_checked", nullable=False)
+    mailbox_status: Mapped[str] = mapped_column(String(24), default="not_checked", server_default="not_checked", nullable=False)
+    dns_records: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default=text("'{}'"), nullable=False)
     verified_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
     contact: Mapped["LeadContact"] = relationship(back_populates="verifications")
 
+    __table_args__ = (
+        Index("ix_email_verifications_status", "status"),
+        Index("ix_email_verifications_syntax_status", "syntax_status"),
+        Index("ix_email_verifications_domain_status", "domain_status"),
+        Index("ix_email_verifications_mx_status", "mx_status"),
+        Index("ix_email_verifications_risk_status", "risk_status"),
+    )
+
 
 EmailValidationResult = EmailVerification
+
+
+class EmailDiscoveryJob(TimestampMixin, Base):
+    __tablename__ = "email_discovery_jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="SET NULL"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
+    requested_businesses: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    businesses_processed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    websites_accessed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    emails_discovered: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    businesses_without_email: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_website_requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cached_lookups: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    request_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    error_message: Mapped[str | None] = mapped_column(Text)
+
+    attempts: Mapped[list["EmailDiscoveryAttempt"]] = relationship(
+        back_populates="job", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index("ix_email_discovery_jobs_org_created", "organization_id", "created_at"),
+        Index("ix_email_discovery_jobs_status_created", "status", "created_at"),
+        CheckConstraint(
+            "requested_businesses >= 0 AND businesses_processed >= 0 AND websites_accessed >= 0 "
+            "AND emails_discovered >= 0 AND businesses_without_email >= 0 "
+            "AND failed_website_requests >= 0 AND cached_lookups >= 0",
+            name="ck_email_discovery_job_counts_nonnegative",
+        ),
+        CheckConstraint(
+            "status IN ('queued','running','completed','completed_with_errors','failed')",
+            name="ck_email_discovery_job_status",
+        ),
+    )
+
+
+class EmailDiscoveryAttempt(Base):
+    __tablename__ = "email_discovery_attempts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(
+        ForeignKey("email_discovery_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    lead_id: Mapped[int] = mapped_column(
+        ForeignKey("leads.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    website_url: Mapped[str | None] = mapped_column(Text)
+    pages_checked: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    emails_found: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    was_cached: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    error_reason: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+    job: Mapped["EmailDiscoveryJob"] = relationship(back_populates="attempts")
+
+    __table_args__ = (
+        Index("ix_email_discovery_attempts_job_status", "job_id", "status"),
+        CheckConstraint("pages_checked >= 0 AND emails_found >= 0", name="ck_email_discovery_attempt_counts"),
+        CheckConstraint(
+            "status IN ('found','no_email','failed','blocked')",
+            name="ck_email_discovery_attempt_status",
+        ),
+    )
+
+
+class PublicBusinessEmail(TimestampMixin, Base):
+    __tablename__ = "public_business_emails"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(
+        ForeignKey("leads.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    email_address: Mapped[str] = mapped_column(String(320), nullable=False)
+    normalized_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    source_url: Mapped[str] = mapped_column(Text, nullable=False)
+    discovered_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    email_type: Mapped[str | None] = mapped_column(String(40))
+    extraction_method: Mapped[str] = mapped_column(String(60), nullable=False)
+
+    lead: Mapped["Lead"] = relationship(back_populates="public_emails")
+
+    __table_args__ = (
+        UniqueConstraint("lead_id", "normalized_email", name="uq_public_business_email_lead"),
+        Index("ix_public_business_emails_discovered", "discovered_at"),
+        Index("ix_public_business_emails_normalized", "normalized_email"),
+    )
+
+
+class EmailDiscoveryCache(Base):
+    __tablename__ = "email_discovery_cache"
+
+    cache_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    canonical_url: Mapped[str] = mapped_column(String(1024), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    results: Mapped[list[dict[str, str | None]]] = mapped_column(JSON, default=list, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    checked_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, index=True)
+
+
+class WebsiteDomainRateLimit(Base):
+    __tablename__ = "website_domain_rate_limits"
+
+    hostname: Mapped[str] = mapped_column(String(253), primary_key=True)
+    last_request_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class LeadScore(Base):
@@ -334,7 +544,7 @@ class LeadScore(Base):
 
 
 from models_operations import (  # noqa: E402,F401
-    Campaign, CampaignContact, CampaignNiche, CRMActivity, DoNotContact,
+    AuthSession, Campaign, CampaignContact, CampaignNiche, CRMActivity, DoNotContact,
     EmailDraft, FollowUpReminder, LeadAssignment, LeadStatusHistory,
     SuppressionRecord,
 )

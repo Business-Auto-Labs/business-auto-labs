@@ -28,6 +28,7 @@ class Settings:
     api_host: str
     api_port: int
     frontend_origins: tuple[str, ...]
+    secure_session_cookie: bool
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -40,11 +41,26 @@ class Settings:
             for origin in raw_origins.split(",")
             if origin.strip()
         )
+        if "*" in frontend_origins:
+            raise ValueError("FRONTEND_ORIGINS must list exact origins; wildcard origins are not allowed.")
+        default_secure_cookie = any(origin.startswith("https://") for origin in frontend_origins)
+        raw_secure_cookie = os.getenv("COOKIE_SECURE")
+        if raw_secure_cookie is None:
+            secure_session_cookie = default_secure_cookie
+        elif raw_secure_cookie.strip().casefold() in {"1", "true", "yes", "on"}:
+            secure_session_cookie = True
+        elif raw_secure_cookie.strip().casefold() in {"0", "false", "no", "off"}:
+            secure_session_cookie = False
+        else:
+            raise ValueError("COOKIE_SECURE must be a boolean value.")
+        if default_secure_cookie and not secure_session_cookie:
+            raise ValueError("COOKIE_SECURE cannot be disabled when FRONTEND_ORIGINS uses HTTPS.")
 
         return cls(
             api_host=os.getenv("API_HOST", "127.0.0.1").strip() or "127.0.0.1",
             api_port=_read_port(),
             frontend_origins=frontend_origins,
+            secure_session_cookie=secure_session_cookie,
         )
 
 

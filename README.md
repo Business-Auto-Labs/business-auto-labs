@@ -2,6 +2,8 @@
 
 A multi-niche, multi-country CRM foundation for Business Automation Labs.
 
+Phases 1–8 provide the local CRM, discovery, validation, qualification, and sales workspace. Phase 9 adds draft-only email campaign preparation. The current team-access and free internal hosting runbook is [PHASE_9_10_DEPLOYMENT.md](PHASE_9_10_DEPLOYMENT.md). Email is not sent by the application.
+
 ## Foundation
 
 - Frontend: Next.js Pages Router, React, TypeScript, and Tailwind CSS
@@ -31,6 +33,8 @@ This phase stores search configurations, discovery-job records, validation outco
       styles/globals.css        Tailwind entry point
     backend/
       main.py                   FastAPI app, CORS, health route
+      campaign_api.py           Organization-scoped campaign and draft APIs
+      backup_sqlite.py          Verified, consistent SQLite backup command
       settings.py               Local API configuration
       database.py               SQLite/PostgreSQL engine and UTC timestamp handling
       models.py                 Core SQLAlchemy models

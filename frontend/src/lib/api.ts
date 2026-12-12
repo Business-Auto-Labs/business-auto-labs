@@ -1,6 +1,26 @@
-export const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000"
-).replace(/\/+$/, "");
+function resolveApiBaseUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
+  if (typeof window === "undefined") {
+    return configured || "http://127.0.0.1:8000";
+  }
+
+  const browserHost = window.location.hostname;
+  const browserUrl = `${window.location.protocol}//${browserHost}:8000`;
+  if (!configured) return browserUrl;
+
+  try {
+    const configuredUrl = new URL(configured);
+    const localHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
+    if (localHosts.has(configuredUrl.hostname) && localHosts.has(browserHost)) {
+      configuredUrl.hostname = browserHost;
+    }
+    return configuredUrl.toString();
+  } catch {
+    return configured;
+  }
+}
+
+export const API_BASE_URL = resolveApiBaseUrl().replace(/\/+$/, "");
 
 export interface BackendHealth {
   status: "healthy";
