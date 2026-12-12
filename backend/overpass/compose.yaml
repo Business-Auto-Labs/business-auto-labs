@@ -1,0 +1,44 @@
+services:
+  overpass-india:
+    image: wiktorn/overpass-api:0.7.62
+    # The dispatcher socket and database are owned by the `overpass` user.
+    # The CGI query worker runs as `www-data`, so it needs traversal permission
+    # on the mounted volume root in order to reach /db/db/osm3s_osm_base.
+    # Keep this correction on every container start; the volume itself remains
+    # private to the local Docker service and is not modified beyond its mode.
+    command:
+      - /bin/sh
+      - -c
+      - chmod 755 /db && exec /app/docker-entrypoint.sh
+    ports:
+      - "127.0.0.1:12345:80"
+    volumes:
+      - overpass-india-data:/db
+    environment:
+      OVERPASS_MODE: init
+      OVERPASS_META: "no"
+      OVERPASS_PLANET_URL: https://download.geofabrik.de/asia/india-latest.osm.pbf
+      OVERPASS_DIFF_URL: https://download.geofabrik.de/asia/india-updates/
+      OVERPASS_UPDATE_SLEEP: "86400"
+      OVERPASS_USE_AREAS: "true"
+      OVERPASS_STOP_AFTER_INIT: "true"
+      OVERPASS_PLANET_PREPROCESS: >-
+        mv /db/planet.osm.bz2 /db/planet.osm.pbf &&
+        osmium cat -o /db/planet.osm.bz2 /db/planet.osm.pbf &&
+        rm /db/planet.osm.pbf
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl --noproxy '*' -qfg
+          'http://localhost/api/interpreter?data=%5Bout%3Ajson%5D%3Bnode%281%29%3Bout%3B'
+          | jq -e '.elements | type == "array"' >/dev/null
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 36h
+    restart: unless-stopped
+
+volumes:
+  overpass-india-data:
+    name: business-auto-labs-overpass-india-data

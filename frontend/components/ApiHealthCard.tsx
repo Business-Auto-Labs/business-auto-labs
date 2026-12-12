@@ -8,6 +8,7 @@ type HealthState =
 
 export function ApiHealthCard() {
   const [state, setState] = useState<HealthState>({ status: "checking" });
+  const [healthUrl, setHealthUrl] = useState<string | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
 
   const checkHealth = useCallback(async () => {
@@ -41,6 +42,7 @@ export function ApiHealthCard() {
   }, []);
 
   useEffect(() => {
+    setHealthUrl(API_BASE_URL + "/health");
     void checkHealth();
     return () => activeRequest.current?.abort();
   }, [checkHealth]);
@@ -75,7 +77,7 @@ export function ApiHealthCard() {
 
       <dl className="mt-6 border-t border-slate-100 pt-4">
         <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">Health check URL</dt>
-        <dd className="mt-2 break-all font-mono text-xs text-slate-700">{API_BASE_URL}/health</dd>
+        <dd className="mt-2 break-all font-mono text-xs text-slate-700">{healthUrl ?? "Resolving local address…"}</dd>
       </dl>
 
       {state.status === "unavailable" ? (

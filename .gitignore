@@ -38,6 +38,8 @@ __pycache__/
 *.db
 *.sqlite
 *.sqlite3
+# CRM backups contain production lead data; never stage them.
+/backend/backups/
 
 # Environment variables in any project directory. Keep example templates versioned.
 .env
